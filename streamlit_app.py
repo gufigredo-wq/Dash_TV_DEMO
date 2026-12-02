@@ -30,16 +30,38 @@ try:                                           # bandeiras e cores dos times (s�
     import identidade_times  # noqa: E402
 except ImportError:
     identidade_times = None
+try:                                           # registro de uso (página "Uso dos painéis"): sem o arquivo, o painel segue
+    import painel_uso as uso  # noqa: E402  (nome único: "uso" pode existir no servidor)
+except ImportError:
+    uso = None
+try:                                           # alertas automáticos: sem o arquivo, o painel segue
+    import painel_alertas as alertas  # noqa: E402  (nome único: "alertas" pode existir no servidor)
+except ImportError:
+    alertas = None
 
 # arquivos de entregas diferentes misturados quebram o painel de jeitos difíceis de entender: aqui o painel confere a
 # versão de cada módulo e avisa no topo qual arquivo precisa ser atualizado
-VERSAO_MODULOS = "27/11/2026"
+VERSAO_PAINEL = "02/12/2026 · navegação mais fluida: menu no topo, abas fixas, índice de seções"
+VERSAO_MODULOS = "29/11/2026"
+
+
+def _usa(evento, detalhe=""):
+    """Registro de uso (anônimo). Nunca atrapalha o painel."""
+    if uso is None:
+        return
+    try:
+        u = usuario_atual()
+        uso.registrar(banco, "tv", getattr(u, "email", None), evento, detalhe, demo=MODO_DEMO)
+    except Exception:
+        pass
 
 
 def _modulos_desatualizados():
     mods = {"chat.py": chat, "futebol.py": futebol, "concorrencia.py": concorrencia, "banco.py": banco,
-            "identidade_times.py": identidade_times}
-    return [f"{n} ({getattr(m, 'VERSAO_MODULO', 'versão antiga') if m is not None else 'ausente'})"
+            "identidade_times.py": identidade_times, "painel_uso.py": uso, "painel_alertas.py": alertas}
+    import os as _os
+    return [f"{n} ({getattr(m, 'VERSAO_MODULO', 'versão antiga') if m is not None else 'ausente'}"
+            + (f", lido de {_os.path.relpath(getattr(m, '__file__', '') or '?')}" if m is not None else "") + ")"
             for n, m in mods.items() if m is None or getattr(m, "VERSAO_MODULO", None) != VERSAO_MODULOS]
 import chat  # noqa: E402  (assistente do painel: fase 1, respostas prontas)
 import banco  # noqa: E402  (banco de dados da empresa, opcional: sem conexão configurada, lê os arquivos de dados/)
@@ -92,9 +114,9 @@ PERFIS_DEMO = {
 
 
 def usuario_atual():
+    """Usuário autenticado pelo gateway corporativo (cabeçalhos X-Forwarded-*). Fora do Labs, LABS_DEV_USER_EMAIL."""
     if MODO_DEMO:
         return PERFIS_DEMO.get(st.session_state.get("perfil_demo") or "Pode atualizar")
-    """Usuário autenticado pelo gateway corporativo (cabeçalhos X-Forwarded-*). Fora do Labs, LABS_DEV_USER_EMAIL."""
     try:
         cab = dict(st.context.headers)
     except Exception:
@@ -978,6 +1000,33 @@ _EFEITOS_JS = r"""
 _rodar_js("<script>const D = window.parent.document; if (!window.parent.__efeitosPainel) { const s = D.createElement('script'); "
           "s.textContent = " + json.dumps(_EFEITOS_JS) + "; D.head.appendChild(s); }</script>")
 
+_MENU_JS = r"""
+(function () {
+  const P = window, D = document;
+  if (P.__menuPainel) return;
+  P.__menuPainel = true;
+  const rolagem = () => D.querySelector('[data-testid="stMain"]') || D.querySelector("section.main") || D.scrollingElement;
+  D.addEventListener("click", ev => {
+    const a = ev.target.closest("a[data-sec], a[data-menu], a[data-topo]");
+    if (!a) return;
+    ev.preventDefault();
+    if (a.dataset.topo) { const m = rolagem(); if (m) m.scrollTo({top: 0, behavior: "smooth"}); return; }
+    if (a.dataset.sec) { const el = D.getElementById(a.dataset.sec); if (el) el.scrollIntoView({behavior: "smooth", block: "start"}); return; }
+    const alvo = [...D.querySelectorAll(".st-key-notas details")].find(d => (d.querySelector("summary")?.textContent || "").includes(a.dataset.menu));
+    if (!alvo) return;
+    if (!alvo.open) alvo.querySelector("summary").click();
+    setTimeout(() => alvo.scrollIntoView({behavior: "smooth", block: "start"}), 160);
+  }, true);
+  (function liga(n) {
+    const m = rolagem();
+    if (!m || m === D.scrollingElement) { if (n < 50) setTimeout(() => liga(n + 1), 200); return; }
+    m.addEventListener("scroll", () => D.body.classList.toggle("rolou", m.scrollTop > 500), {passive: true});
+  })(0);
+})();
+"""
+_rodar_js("<script>const D = window.parent.document; if (!window.parent.__menuPainel) { const s = D.createElement('script'); "
+          "s.textContent = " + json.dumps(_MENU_JS) + "; D.head.appendChild(s); }</script>")
+
 
 NOME_P = {tv.FAIXA: "TV Bahia (6h às 24h)", tv.FAIXA_7: "TV Bahia (7h às 24h)"}
 
@@ -1010,6 +1059,28 @@ def metas_bi(prog, met):
     return pd.Series({pd.Timestamp(k + "-01"): v for k, v in d.items()}, dtype=float).sort_index()
 
 
+
+# ============================================================ navegação mais fluida (menu, abas fixas, índice, voltar ao topo)
+st.markdown(f"""<style>
+html, [data-testid="stMain"] {{scroll-behavior:smooth;}}
+.st-key-aba_tv > div:first-of-type > [role="tablist"] {{position:sticky !important; top:0; z-index:90; background:{CARTAO} !important;
+    margin-bottom:12px !important; box-shadow:0 1px 0 {BORDA}, 0 8px 14px -10px rgba(0,0,0,.28);}}
+.secao {{scroll-margin-top:62px;}}
+.fx-rot {{font-size:.74rem; font-weight:600; color:{TINTA2}; text-transform:uppercase; letter-spacing:.5px; white-space:nowrap;}}
+.menu-cab {{display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px;}}
+.menu-cab a, .indice a {{display:inline-block; padding:3px 11px; border-radius:999px; font-size:.76rem; text-decoration:none !important;
+    color:{TINTA2} !important; background:{CARTAO}; border:1px solid {BORDA}; white-space:nowrap; transition:background .15s, border-color .15s, color .15s;}}
+.menu-cab a:hover, .indice a:hover {{border-color:{AZUL}; color:{AZUL} !important; background:color-mix(in srgb, {AZUL} 8%, {CARTAO});}}
+.indice {{display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 0 4px;}}
+.indice > span {{font-size:.7rem; font-weight:600; text-transform:uppercase; letter-spacing:.5px; color:{CINZA}; margin-right:2px;}}
+.demo {{margin:6px 0 4px !important; padding:4px 12px !important; font-size:.74rem !important; border-radius:8px !important;}}
+.voltar-topo {{position:fixed; right:18px; bottom:18px; z-index:1000200; padding:7px 14px; border-radius:999px; font-size:.78rem;
+    font-weight:600; text-decoration:none !important; color:#fff !important; background:{AZUL}; box-shadow:0 6px 18px rgba(0,0,0,.28);
+    opacity:0; transform:translateY(10px); pointer-events:none; transition:opacity .2s, transform .2s;}}
+body.rolou .voltar-topo {{opacity:.95; transform:none; pointer-events:auto;}}
+.kpi .d {{line-height:1.5;}}
+</style>""", unsafe_allow_html=True)
+
 # ============================================================ cabeçalho
 _ult_mes = BASE["mes"].max() if len(BASE) else None
 with st.container(key="topo"):
@@ -1026,9 +1097,9 @@ Projeção · faixa {_fx_cab[:2]}: <b>{f"{_corte_cab:%d/%m}" if _corte_cab is no
     _c[2].button("📄 Exportar PDF", key="pdf_btn", on_click=lambda: st.session_state.update(_abrir_pdf=True))
     _c[3].button("☀️ Modo claro" if ESCURO else "🌙 Modo escuro", key="tema_btn", on_click=_troca_tema)
 if PAR.get("demo"):
-    st.markdown('<div class="demo">🧪 <b>Ambiente de demonstração.</b> Todos os números deste painel são <b>fictícios</b>, gerados '
-                'só para testar e apresentar as funcionalidades. Eles não representam a audiência real e as concorrentes têm nomes '
-                'inventados.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="demo">🧪 <b>Ambiente de demonstração.</b> Todos os números são <b>fictícios</b> e não representam a '
+                'audiência real; as concorrentes têm nomes inventados.</div>', unsafe_allow_html=True)
+st.markdown('<a class="voltar-topo" href="#" data-topo="1" title="Voltar ao topo">↑ Topo</a>', unsafe_allow_html=True)
 # (1) no modo escuro, os gráficos usam só as cores do painel; (2) cada gráfico desenhado fica registrado na sessão,
 # com o título do cartão, para o relatório em PDF; (3) cada gráfico ganha o botão de expandir. Tudo é lido da sessão de
 # cada pessoa. A função é instalada de novo A CADA EXECUÇÃO: quando o código é atualizado sem reiniciar o servidor
@@ -1056,7 +1127,7 @@ st.session_state["_graf_run"] = []
 st.session_state["_kpis_run"] = []
 
 # ---- visualizações da tela inicial: as padrão já vêm marcadas; as extras entram pelo rodapé (🧩 Visualizações)
-VIS_PADRAO = {"resumo": "Resumo em frases", "evolucao": "Evolução (barras)", "desempenho": "Desempenho do último mês (tabela)", "anual": "Média anual",
+VIS_PADRAO = {"alertas": "Alertas (o que saiu do padrão)", "resumo": "Resumo em frases", "evolucao": "Evolução (barras)", "desempenho": "Desempenho do último mês (tabela)", "anual": "Média anual",
               "curva": "Curva do ano", "calor": "Mapa de calor", "comparativo": "Comparativo em linhas"}
 VIS_EXTRA = {"outra": "A outra métrica (audiência ↔ share)", "yoy": "Variação vs mesmo mês do ano anterior",
              "mm": "Variação vs mês anterior", "tendencia": "Tendência: média móvel de 12 meses",
@@ -1085,12 +1156,19 @@ def faixa_atual():
     return st.session_state.get("faixa_ref") or tv.FAIXA
 
 
-_fx = st.columns([1.6, 5])
-_fx[0].segmented_control("Faixa horária de referência", diario.FAIXAS, default=tv.FAIXA, key="faixa_ref",
+_fx = st.columns([0.8, 2.4, 5.2], vertical_alignment="center")
+_fx[0].markdown('<div class="fx-rot" title="O único lugar onde se escolhe a faixa: a Visão geral mostra a faixa escolhida junto com os '
+                'programas, e as Projeções mostram o modelo diário dessa faixa.">Faixa horária</div>', unsafe_allow_html=True)
+_fx[1].segmented_control("Faixa horária de referência", diario.FAIXAS, default=tv.FAIXA, key="faixa_ref", label_visibility="collapsed",
                          help="O único lugar onde se escolhe a faixa: a Visão geral mostra a faixa escolhida junto com os "
                               "programas, e as Projeções mostram o modelo diário dessa faixa.")
-_fx[1].markdown(f'<div class="vs" style="margin-top:30px">Faixa em uso: <b>{st.session_state.get("faixa_ref") or tv.FAIXA}</b> · '
-                f'TV Bahia (Globo) · Grande Salvador</div>', unsafe_allow_html=True)
+_menu = [("❓ Como usar", "Como usar este painel"), ("🧩 Visualizações", "Visualizações da tela inicial"),
+         ("⚙ Atualizar dados", "Atualizar dados")]
+if MODO_DEMO or pode_gravar():
+    _menu.append(("📈 Uso", "Uso dos painéis"))
+_menu.append(("ⓘ Notas", "Notas metodológicas"))
+_fx[2].markdown('<div class="menu-cab">' + "".join(f'<a href="#" data-menu="{html_esc(alvo)}">{html_esc(rot)}</a>' for rot, alvo in _menu)
+                + '</div>', unsafe_allow_html=True)
 _desat = _modulos_desatualizados()
 if _desat:
     st.warning("**Arquivos de versões diferentes.** Estes arquivos não são da mesma entrega do streamlit_app.py e podem fazer "
@@ -1104,6 +1182,14 @@ TODAS_AS_ABAS = bool(st.session_state.get("_abrir_pdf")) or os.environ.get("PAIN
 
 def _calcula(nome):
     return TODAS_AS_ABAS or ABA_ATIVA == nome
+
+
+if not st.session_state.get("_uso_sessao"):                   # registro de uso: uma sessão e cada aba aberta
+    st.session_state["_uso_sessao"] = True
+    _usa("sessao")
+if st.session_state.get("_uso_aba") != ABA_ATIVA:
+    st.session_state["_uso_aba"] = ABA_ATIVA
+    _usa("aba", ABA_ATIVA)
 
 
 def _remonta(nome):
@@ -1130,8 +1216,19 @@ def _lista(nomes):
     return ", ".join(nomes[:-1]) + " e " + nomes[-1] if len(nomes) > 1 else (nomes[0] if nomes else "nenhuma")
 
 
+_SECOES = []                                   # seções da aba que está sendo desenhada (alimenta o índice "Ir para")
+
+
+def _slug_aba(nome):
+    import unicodedata
+    t = unicodedata.normalize("NFKD", str(nome or "x")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "", t) or "x"
+
+
 def secao(num, titulo, sub=""):
-    st.markdown(f'<div class="secao"><div class="num">{num}</div><div><div class="st">{titulo}</div>'
+    _SECOES.append((num, titulo))
+    sid = f"sec-{_slug_aba(st.session_state.get('_aba_atual', ''))}-{len(_SECOES)}"
+    st.markdown(f'<div class="secao" id="{sid}"><div class="num">{num}</div><div><div class="st">{titulo}</div>'
                 f'{f"<div class=ss>{sub}</div>" if sub else ""}</div><div class="linha"></div></div>', unsafe_allow_html=True)
 
 
@@ -1671,6 +1768,53 @@ def resumo_tv(sel, met, ult, progs):
     return frases
 
 
+_PH_ALERTAS = None
+
+
+def lista_alertas():
+    """Alertas do momento (audiência, metas, concorrência e futebol), recalculados a cada abertura."""
+    if alertas is None:
+        return []
+    # os alertas só mudam quando os dados mudam: o resultado fica guardado na sessão (cada clique não recalcula)
+    chave = (BASE.shape, str(BASE["mes"].max()) if len(BASE) else "", CONC.shape, str(CONC["mes"].max()) if len(CONC) else "",
+             FUT.shape, str(ATIVA))
+    guardado = st.session_state.get("_alertas_cache")
+    if guardado and guardado[0] == chave:
+        return guardado[1]
+    try:
+        jogos = futebol.jogos(FUT, "Audiência") if len(FUT) else None
+        lst = alertas.todos(BASE, R.get("vs") if R else None, CONC, jogos, nomes={p: nome_p(p) for p in tv.PROGRAMAS})
+        st.session_state["_alertas_cache"] = (chave, lst)
+        return lst
+    except Exception as ex:                       # não esconde o problema: o cartão mostra que não conseguiu calcular
+        return [{"tipo": "erro", "nivel": "alto", "sinal": "muda", "peso": 0,
+                 "texto": f"Não consegui calcular os alertas ({html_esc(ex.__class__.__name__)}: {html_esc(str(ex)[:120])})."}]
+
+
+def _cartao_alertas():
+    if not mostra("alertas"):
+        return
+    lst = lista_alertas()
+    ic = {"alta": ("▲", "sobe"), "queda": ("▼", "desce"), "muda": ("●", "neutro")}
+    def li(a):
+        i, c = ic.get(a["sinal"], ("●", "neutro"))
+        tag = alertas.TIPOS.get(a["tipo"], "Aviso")
+        forte = ' style="font-weight:600"' if a["nivel"] == "alto" else ""
+        cor_tag = {"Audiência": "#2a78d6", "Metas": "#7b5cff", "Concorrência": "#eb6834", "Futebol": "#1baf7a"}.get(tag, "#8a8984")
+        return (f'<li><span class="ic {c}">{i}</span><span{forte}><span style="display:inline-block; margin-right:7px; padding:0 8px; '
+                f'border-radius:999px; font-size:.68rem; font-weight:700; text-transform:uppercase; letter-spacing:.04em; '
+                f'color:{cor_tag}; background:color-mix(in srgb, {cor_tag} 14%, transparent)">{tag}</span>{a["texto"]}</span></li>')
+    with cartao("🔔 Alertas · o que saiu do padrão", "audiência, metas, concorrência e futebol nos dados mais recentes"
+                + (f" · {len(lst)} no total" if lst else "")):
+        if not lst:
+            st.markdown('<div class="vs">Nada fora do padrão nos dados mais recentes.</div>', unsafe_allow_html=True)
+            return
+        resto = "".join(li(a) for a in lst[3:])
+        st.markdown('<ul class="resumo">' + "".join(li(a) for a in lst[:3]) + "</ul>"
+                    + (f'<details style="margin-top:6px"><summary class="vs" style="cursor:pointer">ver os outros {len(lst) - 3} alertas</summary>'
+                       f'<ul class="resumo">{resto}</ul></details>' if resto else ""), unsafe_allow_html=True)
+
+
 def pagina_desempenho():
     if BASE.empty:
         st.warning("A base mensal está vazia: falta o arquivo dados/tv_mensal.csv no repositório.")
@@ -1708,6 +1852,8 @@ def pagina_desempenho():
     # ---- KPIs: último mês e média do ano (parcial) de cada programa selecionado
     ult = BASE["mes"].max()
     ano = ult.year
+    global _PH_ALERTAS
+    _PH_ALERTAS = st.container()             # o cartão de alertas é preenchido no fim (precisa da concorrência e do futebol)
     secao(1, "Indicadores do último mês", f"{rot_mes(ult)} · {nome_p(faixa)}" + (" e programas selecionados" if sel_progs else ""))
     lista = []
     for p in sel:
@@ -1715,16 +1861,16 @@ def pagina_desempenho():
         v = s.get(ult, np.nan)
         ant, aa = s.get(ult - pd.DateOffset(months=1), np.nan), s.get(ult - pd.DateOffset(years=1), np.nan)
         cor = COR_PROG.get(p, CINZA)
-        lista.append((f"{nome_p(p)} · {rot_mes(ult)}", br(v),
-                      f"{_dpt(v, ant)} vs mês anterior ({rot_mes(ult - pd.DateOffset(months=1))})<br>"
-                      f"{_dpt(v, aa)} vs mesmo mês do ano anterior ({rot_mes(ult - pd.DateOffset(years=1))})", cor,
-                      s[(s.index > ult - pd.DateOffset(months=13)) & (s.index <= ult)].tolist()))
         m1, n1 = media_parcial(p, met, ano, ult.month)
         m0, _ = media_parcial(p, met, ano - 1, ult.month)
         parcial = ult.month < 12
-        lista.append((f"{nome_p(p)} · média {ano}" + (f" (jan–{tv.MESES[ult.month - 1]})" if parcial else ""), br(m1),
-                      ("média parcial" if parcial else "média do ano") + f" de {ano} · {_dpt(m1, m0)} vs " +
-                      (f"média parcial de {ano - 1} (mesmo período)" if parcial else f"média de {ano - 1}"), cor))
+        # um cartão por programa: o mês e a média do ano juntos (antes eram dois cartões)
+        lista.append((f"{nome_p(p)} · {rot_mes(ult)}", br(v),
+                      f"{_dpt(v, ant)} vs mês anterior ({rot_mes(ult - pd.DateOffset(months=1))})<br>"
+                      f"{_dpt(v, aa)} vs mesmo mês do ano anterior ({rot_mes(ult - pd.DateOffset(years=1))})<br>"
+                      f"<b>Média {ano}" + (f" (jan–{tv.MESES[ult.month - 1]})" if parcial else "") + f": {br(m1)}</b> · "
+                      f"{_dpt(m1, m0)} vs {ano - 1}", cor,
+                      s[(s.index > ult - pd.DateOffset(months=13)) & (s.index <= ult)].tolist()))
     kpis(lista)
     frases = resumo_tv(sel, met, ult, progs)
     st.session_state["_resumo_run"] = [_sem_tags(f_) for f_ in frases]
@@ -1856,23 +2002,36 @@ def pagina_desempenho():
                 'Δ em pontos (pt). Programas: média dos dias em que vão ao ar.</div>', unsafe_allow_html=True)
 
 
-def _aba_segura(nome, func, *args):
+def _indice_secoes(slug):
+    """Faixa de atalhos no topo da aba: um clique rola até a seção (a rolagem é feita pelo script do menu)."""
+    if len(_SECOES) < 3:
+        return
+    chips = "".join(f'<a href="#" data-sec="sec-{slug}-{i}">{n} · {html_esc(t)}</a>' for i, (n, t) in enumerate(_SECOES, 1))
+    st.markdown(f'<div class="indice"><span>Ir para</span>{chips}</div>', unsafe_allow_html=True)
+
+
+def _aba_segura(nome, func, *args, indice=False):
     """Uma aba com problema mostra o erro dentro dela e não derruba o resto (as outras abas, o rodapé e o PIPECO)."""
+    _SECOES.clear()
+    ph_indice = st.container() if indice else None
     try:
         func(*args)
+        if ph_indice is not None:
+            with ph_indice:
+                _indice_secoes(_slug_aba(st.session_state.get("_aba_atual", "")))
     except Exception as ex:
         if type(ex).__name__ in ("StopException", "RerunException"):            # controle do próprio Streamlit
             raise
         registra("painel.erro_aba", "falha", recurso_tipo="aba", detalhe=f"{nome}: {ex.__class__.__name__}")
         st.error(f"A aba **{nome}** teve um problema e não pôde ser exibida ({ex.__class__.__name__}: "
                  f"{str(ex).splitlines()[0][:200] if str(ex) else ''}). O restante do painel segue funcionando. "
-                 f"Versão: {globals().get('VERSAO_PAINEL', '')}.")
+                 f"Versão: {VERSAO_PAINEL}.")
 
 
 with paginas[0], _remonta("Visão geral"):
     st.session_state["_aba_atual"] = "Visão geral"
     if _calcula("Visão geral"):
-        _aba_segura("Visão geral", pagina_desempenho)
+        _aba_segura("Visão geral", pagina_desempenho, indice=True)
 
 
 # =================================================================================== PÁGINA 3 · RESULTADOS DETALHADOS
@@ -2422,14 +2581,24 @@ def pagina_diaria(faixa):
 
 
 def _aba_projecoes():
-    with st.container(key=f"diario_{_chave_slug(faixa_atual())}"):   # trocar a faixa remonta a seção (anima de novo)
-        pagina_diaria(faixa_atual())                     # ① faixa escolhida: modelo diário
-    st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
-    pagina_visao()                                       # ② a ④ programas: modelo mensal
-    if R:
+    # a aba é longa: uma escolha no topo mostra só a parte que a pessoa quer ver (o PDF e os testes mostram todas)
+    partes = ["Faixa · modelo diário", "Metas dos programas"] + (["Ficha do programa", "Resultados detalhados"] if R else [])
+    if st.session_state.get("proj_parte") not in partes:
+        st.session_state.pop("proj_parte", None)
+    parte = st.segmented_control("Parte da aba", partes, default=partes[0], key="proj_parte", label_visibility="collapsed",
+                                 help="A aba é dividida em partes para ficar mais leve: escolha a que quer ver.") or partes[0]
+    ver = lambda i: TODAS_AS_ABAS or parte == partes[i]
+    if ver(0):
+        with st.container(key=f"diario_{_chave_slug(faixa_atual())}"):   # trocar a faixa remonta a seção (anima de novo)
+            pagina_diaria(faixa_atual())                 # ① faixa escolhida: modelo diário
+        st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+    if ver(1):
+        pagina_visao()                                   # ② programas: modelo mensal
+    if R and ver(2):
         st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
         secao(3, "Ficha do programa", "acumulado, fechamento, chance e o que precisa acontecer até dezembro")
         pagina_programas()
+    if R and ver(3):
         st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
         secao(4, "Resultados detalhados dos programas", "tabelas, sensibilidade, acompanhamento do último mês e validação do método")
         pagina_resultados()
@@ -2470,9 +2639,18 @@ def _prepara_tabelas_novas():
     vez (só elas; as outras não são tocadas). Sem permissão de criar tabelas, fica o aviso para a TI, com o erro do banco."""
     if not _banco_ativo() or st.session_state.get("_tabelas_novas_ok"):
         return None
+    if uso is not None and uso.DESLIGADO:
+        nomes = ["tv_concorrencia", "tv_futebol"]
+    else:
+        nomes = ["tv_concorrencia", "tv_futebol", "painel_uso"]
     try:
-        criadas = banco.criar_se_faltar(["tv_concorrencia", "tv_futebol"])
-        st.session_state["_tabelas_novas_ok"] = True
+        st.session_state["_tabelas_novas_ok"] = True          # tenta uma vez por sessão
+        if uso is not None:                    # no máximo 5 s e uma vez por servidor: se o banco segurar, o painel segue
+            criadas = uso.criar_tabelas_uma_vez(banco, nomes, 5)
+            if criadas is None:
+                return "o banco não respondeu em 5 s ao criar as tabelas novas (o painel seguiu sem elas)"
+        else:
+            criadas = banco.criar_se_faltar(nomes)
         if criadas:
             registra("banco.criar_tabelas", recurso_tipo="banco", detalhe=", ".join(criadas))
             st.cache_data.clear()
@@ -2727,7 +2905,7 @@ def pagina_concorrencia():
 with paginas[2], _remonta("Concorrência"):
     st.session_state["_aba_atual"] = "Concorrência"
     if _calcula("Concorrência"):
-        _aba_segura("Concorrência", pagina_concorrencia)
+        _aba_segura("Concorrência", pagina_concorrencia, indice=True)
 
 
 # =================================================================================== PÁGINA · FUTEBOL
@@ -3007,7 +3185,7 @@ def pagina_futebol():
         st.download_button("⬇️ Baixar planilha modelo", futebol.modelo_xlsx(), "modelo_futebol_tv.xlsx", key="fu_modelo_vazio")
         return
     comps_disp = [c for c in futebol.COMPETICOES if c in set(FUT["competicao"])]
-    f = st.columns([1.3, 3.2, 2.0])
+    f = st.columns([1.0, 4.0, 1.9, 1.2])
     met = f[0].selectbox("Métrica", ["Audiência", "Share"], key="fu_met", format_func=lambda m: f"{m} ({tv.SIGLA[m]})",
                          help="Como as páginas \"Visão Geral Audiência\" e \"Visão Geral Share\" do BI.")
     comps = f[1].pills("Competição", comps_disp, selection_mode="multi", key="fu_comp", format_func=lambda c: CURTO_COMP.get(c, c),
@@ -3023,7 +3201,9 @@ def pagina_futebol():
     if not comps:
         st.warning("Escolha ao menos uma competição.")
         return
-    g = st.columns([2.4, 2.2, 2.4, 1.3])
+    busca = f[3].text_input("Time", key="fu_time", placeholder="ex.: Bahia").strip()
+    with st.expander("Mais filtros · quadro, transmissora e emissoras nos gráficos", expanded=False):
+        g = st.columns([2.4, 2.2, 2.4])
     quadros_disp = sorted(J0[J0["competicao"].isin(comps)]["quadro"].dropna().unique())
     quadros = g[0].multiselect("Quadro (como no BI)", quadros_disp, key="fu_quadro", placeholder="Todos os quadros das competições",
                                format_func=_nome_quadro)
@@ -3034,7 +3214,6 @@ def pagina_futebol():
                                default=[e for e in linhas_disp if e not in futebol.AGREGADOS],
                                help="Como o seletor de emissoras do BI. Transmissoras: média dos jogos que cada uma transmitiu. "
                                     "OCP, sem referência e TLE: média no horário de todos os jogos do filtro.")
-    busca = g[3].text_input("Time", key="fu_time", placeholder="ex.: Bahia").strip()
 
     def filtra(J, a, b, com_time=True):
         x = J[J["competicao"].isin(comps) & J["transmissora"].isin(trans or trans_disp) & (J["mes"] >= a) & (J["mes"] <= b)]
@@ -3302,7 +3481,11 @@ def pagina_futebol():
 with paginas[3], _remonta("Futebol"):
     st.session_state["_aba_atual"] = "Futebol"
     if _calcula("Futebol"):
-        _aba_segura("Futebol", pagina_futebol)
+        _aba_segura("Futebol", pagina_futebol, indice=True)
+
+if _PH_ALERTAS is not None:                    # cartão de alertas da Visão geral, agora com todos os dados carregados
+    with _PH_ALERTAS:
+        _aba_segura("Alertas", _cartao_alertas)
 
 
 # =================================================================================== PÁGINA 5 · ATUALIZAR DADOS
@@ -3389,6 +3572,7 @@ def _salvar_base(nova, descricao, enviados=None):
 
 
 def _recarrega(msg):
+    _usa("envio", msg[:120])
     st.cache_data.clear()
     st.session_state["msg_ok"] = msg
     st.session_state["up_nonce"] = st.session_state.get("up_nonce", 0) + 1
@@ -3812,13 +3996,36 @@ _z = st.session_state.pop("_zoom", None)
 if _z:
     janela_zoom(_z)
 
+if st.session_state.get("_abrir_pdf"):
+    _usa("pdf")
 if st.session_state.pop("_abrir_pdf", False):
     st.session_state.pop("_pdf_bytes", None)
     janela_pdf()
 
-VERSAO_PAINEL = "27/11/2026 · Labs · botão de expandir (vale sem reiniciar o servidor), checagem de versão"
 st.session_state["_aba_atual"] = ""          # o que vem depois (rodapé, atualização) não entra no relatório
 _rodape = st.container(key="notas")
+with _rodape, st.expander("❓ Como usar este painel"):
+    st.markdown("""**O que cada aba responde**
+- **Visão geral:** como estão a faixa e os programas no último mês. No topo, os **🔔 Alertas** (o que saiu do padrão) e o resumo em frases; depois, a evolução, o desempenho de todos os programas e o histórico do programa em foco.
+- **Projeções e metas:** como o ano deve fechar. As **faixas** usam o modelo diário; os **programas**, o modelo mensal. A ficha mostra o que precisa acontecer até dezembro para bater a meta.
+- **Concorrência:** a TV Bahia contra as outras emissoras, na faixa e no horário de cada programa: posição, vantagem sobre a 2ª e evolução.
+- **Futebol:** audiência e share dos jogos (Série A, Seleção e outros campeonatos), com a concorrência no mesmo horário. Digite um time em **Time** para ver a ficha dele (e o Ba-Vi).
+
+**Botões úteis**
+- **Faixa horária de referência** (6h ou 7h às 24h), no topo: vale para o painel inteiro.
+- **⤢** no canto de um gráfico: abre o gráfico ampliado, com download em PNG (ícone de câmera).
+- **📄 Exportar PDF:** monta o relatório com os gráficos que você escolher.
+- **💬 PIPECO** (seta na borda esquerda): pergunte do seu jeito, por exemplo *"o que mudou?"*, *"como está o BATV?"*, *"jogos do Bahia com maior share"*. Em **Como cheguei nisso** aparecem as consultas que ele fez.
+- **🧩 Visualizações da tela inicial:** escolha o que aparece na Visão geral.
+
+**Atualizar os dados** (⚙ Atualizar dados; só para quem tem a permissão "atualizar")
+- **1 · Rodada da projeção:** a planilha do notebook (mensal `resultado_projecao_*.xlsx` ou diária `projecao_2026_6h24h_diario_*.xlsx`).
+- **2 · Dados mensais:** a planilha consolidada do ano ou a exportação do Instar com a coluna "Datas".
+- **3 e 4 · Rodadas:** escolher qual rodada aparece ou excluir uma. **5 · Metas do BI:** as metas mensais.
+- **7 · Concorrência:** a planilha modelo (Mês, Recorte, Emissora, Rat%, Shr%), baixada no próprio cartão.
+- **8 · Futebol:** a exportação do Instar Analytics como vem (abas de Rat% e Shr%). Pode mandar só o período novo.
+
+**Se algo parecer errado:** um aviso de **"Arquivos de versões diferentes"** no topo indica um arquivo desatualizado no servidor; uma aba com problema mostra o erro dentro dela. Nos dois casos, avise a Pesquisa e Inteligência.""")
 with _rodape, st.expander("🧩 Visualizações da tela inicial"):
     st.markdown('<div class="vs">Marque o que deve aparecer na Visão geral. As padrão já vêm marcadas; para tirar uma '
                 'visualização, basta desmarcar. A escolha fica no link da página.</div>', unsafe_allow_html=True)
@@ -3833,6 +4040,78 @@ with _rodape, st.expander("🧩 Visualizações da tela inicial"):
     st.markdown('<div class="vs">★ padrão · ＋ visualização extra</div>', unsafe_allow_html=True)
 with _rodape, st.expander("⚙ Atualizar dados"):
     pagina_atualizar()
+
+
+def pagina_uso():
+    """Uso dos painéis de TV e rádio nos últimos 30 dias (a partir da tabela painel_uso)."""
+    if uso is None:
+        st.info("O arquivo painel_uso.py não está no painel: o registro de uso está desligado.")
+        return
+    import time as _t
+    guardado = st.session_state.get("_uso_lido")              # a leitura vale 5 minutos (cada clique não vai ao banco)
+    if guardado and _t.time() - guardado[0] < 300:
+        d = guardado[1]
+    else:
+        d = uso.ler(banco, demo=MODO_DEMO)
+        st.session_state["_uso_lido"] = (_t.time(), d)
+    if d is None:
+        st.info("O banco não respondeu a tempo para mostrar o uso agora. O resto do painel não é afetado; tente mais tarde.")
+        return
+    if d.empty:
+        st.info("Ainda não há registros de uso. Eles começam a aparecer conforme as pessoas abrem os painéis.")
+        return
+    r = uso.resumo(d, 30)
+    pp = r["por_painel"]
+    ev = r["eventos"]
+    tot = lambda e: int(ev[e].sum()) if e in ev.columns else 0                   # noqa: E731
+    dif = r["pessoas"] - r["pessoas_antes"]
+    var = (f'<span class="{"up" if dif >= 0 else "down"}">{"▲" if dif >= 0 else "▼"} {abs(dif)} pessoa{"s" if abs(dif) != 1 else ""}</span>'
+           " vs os 30 dias anteriores") if r["pessoas_antes"] else "primeiro período registrado"
+    kpis([("Pessoas nos últimos 30 dias", f"{r['pessoas']}", var, AZUL),
+          ("TV · pessoas e sessões", f"{pp.get('tv', {}).get('pessoas', 0)}", f"{pp.get('tv', {}).get('sessoes', 0)} sessões", "#2a78d6"),
+          ("Rádio · pessoas e sessões", f"{pp.get('radio', {}).get('pessoas', 0)}", f"{pp.get('radio', {}).get('sessoes', 0)} sessões", "#7b5cff"),
+          ("PIPECO e PDFs", f"{tot('pipeco')}", f"perguntas ao PIPECO · {tot('pdf')} PDFs gerados · {tot('envio')} envios de dados", VERDE)])
+    c1, c2 = st.columns([1.3, 1])
+    with c1, cartao("Pessoas por semana", "pessoas diferentes que abriram cada painel"):
+        sem = r["semanas"]
+        fig = go.Figure()
+        for p_, nome, cor in (("tv", "TV", "#2a78d6"), ("radio", "Rádio", "#7b5cff")):
+            if p_ in sem.columns:
+                fig.add_scatter(x=[f"{x:%d/%m}" for x in sem.index], y=sem[p_].values, name=nome, mode="lines+markers",
+                                line=dict(color=cor, width=2.5), hovertemplate=f"<b>{nome}</b> · semana de %{{x}}: %{{y}} pessoas<extra></extra>")
+        layout(fig, 280, legenda=True)
+        st.plotly_chart(fig, config=CFG, key="dlg_uso_semanas")
+    with c2, cartao("Abas mais abertas", "últimos 30 dias"):
+        ab = r["abas"].head(8)
+        fig = go.Figure(go.Bar(y=[f"{'TV' if p_ == 'tv' else 'Rádio'} · {a}" for p_, a in ab.index], x=ab.values, orientation="h",
+                               marker_color=["#2a78d6" if p_ == "tv" else "#7b5cff" for p_, _ in ab.index],
+                               text=[str(v) for v in ab.values], textposition="outside", cliponaxis=False,
+                               hovertemplate="%{y}: %{x}<extra></extra>"))
+        layout(fig, 60 + 30 * len(ab))
+        fig.update_yaxes(autorange="reversed", tickformat="")
+        st.plotly_chart(fig, config=CFG, key="dlg_uso_abas")
+    c1, c2 = st.columns(2)
+    with c1, cartao("Perguntas mais feitas ao PIPECO", "últimos 30 dias"):
+        if len(r["perguntas"]):
+            st.markdown("<table class='rk'>" + "".join(f"<tr><td>{html_esc(q_)}</td><td class='n'><b>{n_}</b></td></tr>"
+                                                         for q_, n_ in r["perguntas"].items()) + "</table>", unsafe_allow_html=True)
+        else:
+            st.markdown('<div class="vs">Nenhuma pergunta no período.</div>', unsafe_allow_html=True)
+    with c2, cartao("Últimos envios de dados", "o que foi atualizado e quando"):
+        ue = r["ultimo_envio"]
+        if len(ue):
+            st.markdown("<table class='rk'>" + "".join(f"<tr><td>{x['quando']:%d/%m %H:%M}</td><td>{'TV' if x['painel'] == 'tv' else 'Rádio'}</td>"
+                                                         f"<td>{html_esc(str(x['detalhe']))}</td></tr>" for _, x in ue[::-1].iterrows())
+                        + "</table>", unsafe_allow_html=True)
+        else:
+            st.markdown('<div class="vs">Nenhum envio registrado.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="rodape">As pessoas são contadas por um código anônimo (não pelo nome ou e-mail). '
+                'Os números juntam os painéis de TV e de rádio, que gravam no mesmo banco.</div>', unsafe_allow_html=True)
+
+
+if MODO_DEMO or pode_gravar():                                 # só quem atualiza os dados vê o uso
+    with _rodape, st.expander("📈 Uso dos painéis"):
+        _aba_segura("Uso dos painéis", pagina_uso)
 
 
 # =================================================================================== PÁGINA 6 · NOTAS
@@ -4027,6 +4306,7 @@ def _chat_fonte():
 
 
 def _chat_responde(txt):
+    _usa("pipeco", txt)
     msgs = _chat_msgs()
     usadas = st.session_state.get("chat_usadas", 0)
     if CHAT_CHAVE and usadas < CHAT_LIMITE:
@@ -4066,7 +4346,7 @@ def _bolha(m):
     return f'<div class="msg {m["q"]}">{corpo}</div>'
 
 
-SUGESTOES_IA = ["Destaques do último mês", "Como foi o share dos jogos do Bahia?", "Em que horário a TV Bahia tem a menor vantagem?", "Quais programas correm risco de não bater a meta?",
+SUGESTOES_IA = ["O que mudou?", "Destaques do último mês", "Como foi o share dos jogos do Bahia?", "Em que horário a TV Bahia tem a menor vantagem?", "Quais programas correm risco de não bater a meta?",
                 "Como o BATV evoluiu em 2026?", "Compare o Jornal da Manhã com 2025", "Projeção da faixa 6h às 24h"]
 
 
