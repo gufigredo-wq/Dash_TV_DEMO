@@ -26,6 +26,10 @@ import diario  # noqa: E402
 from streamlit.errors import StreamlitAPIException  # noqa: E402
 import concorrencia  # noqa: E402  (concorrência: planilha, leitura e dados fictícios)
 import futebol  # noqa: E402  (futebol: Série A e Seleção, no formato do BI de partidas)
+try:                                           # jornalismo: minuto a minuto, matérias e perfil do público
+    import jornalismo_tv as JOR  # noqa: E402
+except ImportError:
+    JOR = None
 try:                                           # bandeiras e cores dos times (só visual): sem o arquivo, o painel segue
     import identidade_times  # noqa: E402
 except ImportError:
@@ -34,6 +38,10 @@ try:                                           # registro de uso (página "Uso d
     import painel_uso as uso  # noqa: E402  (nome único: "uso" pode existir no servidor)
 except ImportError:
     uso = None
+try:                                           # PIPECO com a TESS AI (no lugar do Gemini, quando configurada)
+    import ia_tess  # noqa: E402
+except ImportError:
+    ia_tess = None
 try:                                           # alertas automáticos: sem o arquivo, o painel segue
     import painel_alertas as alertas  # noqa: E402  (nome único: "alertas" pode existir no servidor)
 except ImportError:
@@ -41,7 +49,7 @@ except ImportError:
 
 # arquivos de entregas diferentes misturados quebram o painel de jeitos difíceis de entender: aqui o painel confere a
 # versão de cada módulo e avisa no topo qual arquivo precisa ser atualizado
-VERSAO_PAINEL = "02/12/2026 · navegação mais fluida: menu no topo, abas fixas, índice de seções"
+VERSAO_PAINEL = "15/12/2026 · demonstração · abas Jornalismo, Minuto a minuto e Demográfico (dados fictícios)"
 VERSAO_MODULOS = "29/11/2026"
 
 
@@ -1173,7 +1181,8 @@ _desat = _modulos_desatualizados()
 if _desat:
     st.warning("**Arquivos de versões diferentes.** Estes arquivos não são da mesma entrega do streamlit_app.py e podem fazer "
                "partes do painel falharem: " + ", ".join(_desat) + f". Suba os arquivos da entrega {VERSAO_MODULOS} juntos.")
-paginas = st.tabs(["Visão geral", "Projeções e metas", "Concorrência", "Futebol"], key="aba_tv", on_change="rerun")
+paginas = st.tabs(["Visão geral", "Projeções e metas", "Concorrência", "Futebol", "Jornalismo", "Minuto a minuto", "Demográfico"],
+                  key="aba_tv", on_change="rerun")
 ABA_ATIVA = st.session_state.get("aba_tv") or "Visão geral"
 # velocidade: só a aba aberta é calculada. Todas são calculadas quando alguém pede o PDF (o relatório precisa dos gráficos
 # de todas) e nos testes automáticos (PAINEL_TODAS_ABAS=1).
@@ -1195,7 +1204,8 @@ if st.session_state.get("_uso_aba") != ABA_ATIVA:
 def _remonta(nome):
     """O conteúdo da aba é recriado quando ela passa a ser a aberta: os gráficos nascem visíveis, com a largura certa
     (gráficos criados numa aba escondida ficam com a largura padrão do Plotly, 700 px, e cortavam à direita)."""
-    slug = {"Visão geral": "visao", "Projeções e metas": "projecoes", "Concorrência": "concorrencia", "Futebol": "futebol"}[nome]
+    slug = {"Visão geral": "visao", "Projeções e metas": "projecoes", "Concorrência": "concorrencia", "Futebol": "futebol",
+            "Jornalismo": "jornalismo", "Minuto a minuto": "minuto", "Demográfico": "demografico"}[nome]
     return st.container(key=f"aba_{slug}_{'aberta' if ABA_ATIVA == nome else 'fundo'}")
 
 
@@ -3483,6 +3493,534 @@ with paginas[3], _remonta("Futebol"):
     if _calcula("Futebol"):
         _aba_segura("Futebol", pagina_futebol, indice=True)
 
+# =================================================================================== JORNALISMO · MINUTO A MINUTO · DEMOGRÁFICO
+_DIA_SEM = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
+
+
+def _b1(v):
+    return br(v, 1)
+
+
+def _s1(v):
+    return sinal(v, 1)
+
+
+def _fmt1(df, cols):
+    df = df.copy()
+    for c_ in cols:
+        df[c_] = [_b1(v) if pd.notna(v) else "–" for v in df[c_]]
+    return df
+COR_AGREG = {"NI Conteúdo": "#8c564b", "OCA": "#eda100", "Canais Pagos": "#00a3a3", "NI Falha": "#b9a7e8"}
+
+
+def _jor_dados():
+    """Dados de jornalismo da sessão: os arquivos enviados (ficam só na sessão de quem enviou) ou, na demonstração,
+    os fictícios. Devolve (dados, origem, chave para o cache)."""
+    env = st.session_state.get("jor_enviado")
+    if env:
+        return env, "enviado", f"env{st.session_state.get('jor_versao', 0)}"
+    if MODO_DEMO and JOR is not None:
+        return _jor_ficticio(), "fictício", "fic"
+    return {}, "", "vazio"
+
+
+@st.cache_data(show_spinner="Gerando os dados fictícios de jornalismo…")
+def _jor_ficticio():
+    return JOR.ficticio()
+
+
+@st.cache_data(show_spinner=False, max_entries=6)
+def _jor_media_dia(chave, _D):
+    return JOR.media_dia(_D["MIN"])
+
+
+@st.cache_data(show_spinner=False, max_entries=12)
+def _jor_categorias(chave, programa, datas, _D):
+    return JOR.por_categoria(_D["MIN"], _D.get("NOAR"), _D.get("QUAL"), programa, list(datas))
+
+
+def _cor_emis(e, rivais):
+    if e == JOR.TVB:
+        return AZUL
+    if e == JOR.TLE:
+        return TINTA
+    if e in COR_AGREG:
+        return COR_AGREG[e]
+    return CORES_CONC[rivais.index(e) % len(CORES_CONC)] if e in rivais else CINZA
+
+
+def _rivais(MD, programa):
+    x = MD[(MD["programa"] == programa) & ~MD["emissora"].isin([JOR.TVB] + JOR.AGREGADOS)]
+    return list(x.groupby("emissora", observed=True)["aud"].mean().sort_values(ascending=False).index.astype(str))
+
+
+def _rot_dia(d):
+    d = pd.Timestamp(d)
+    return f"{_DIA_SEM[d.dayofweek]} {d:%d/%m}"
+
+
+def _virgula(txt):
+    """Números das frases do módulo (12.5) no padrão brasileiro (12,5); horários (06:28) ficam como estão."""
+    return re.sub(r"(?<=\d)\.(?=\d)", ",", txt)
+
+
+def _hm_dt(m):
+    return pd.to_datetime("2000-01-01 " + pd.Series(m).astype(str))
+
+
+def _sem_dados_jor():
+    st.info("Ainda não há dados de jornalismo no painel. Envie os arquivos do minuto a minuto (consolidado ou prévia) e a "
+            "qualificação de conteúdo em **⚙ Atualizar dados → 9 · Jornalismo**, no rodapé.")
+
+
+def _selo_jor(origem, tipos):
+    partes = []
+    if origem == "fictício":
+        partes.append("números, matérias e concorrentes <b>fictícios</b> (demonstração)")
+    elif origem == "enviado":
+        partes.append("arquivos enviados <b>nesta sessão</b> (somem ao fechar o navegador; na versão definitiva ficam no banco)")
+    if "prévia" in set(tipos):
+        partes.append("tem dia em <b>prévia</b>: o consolidado costuma vir alguns pontos acima no share e substitui a prévia ao chegar")
+    if partes:
+        st.markdown('<div class="vs" style="margin:-2px 0 8px">ⓘ ' + " · ".join(partes) + "</div>", unsafe_allow_html=True)
+
+
+def _escolhe_programa(D, chave):
+    progs = [p for p in JOR.GRADE_DEMO if p in set(D["MIN"]["programa"].astype(str))] or sorted(set(D["MIN"]["programa"].astype(str)))
+    if st.session_state.get(chave) not in progs:
+        st.session_state.pop(chave, None)
+    return st.segmented_control("Programa", progs, default=progs[0], key=chave, label_visibility="collapsed") or progs[0]
+
+
+def pagina_jornalismo():
+    if JOR is None:
+        st.warning("O arquivo **jornalismo_tv.py** não está no painel: suba-o junto do streamlit_app.py.")
+        return
+    D, origem, chave = _jor_dados()
+    if not D or D.get("MIN") is None or not len(D["MIN"]):
+        _sem_dados_jor()
+        return
+    MD = _jor_media_dia(chave, D)
+    c = st.columns([2.2, 1.4, 2.4])
+    with c[0]:
+        prog = _escolhe_programa(D, "jor_prog")
+    md = MD[MD["programa"] == prog]
+    dias = sorted(pd.to_datetime(md["data"].unique()))
+    semanas = sorted({d - pd.Timedelta(days=d.dayofweek) for d in dias}, reverse=True)
+    rot_sem = lambda s: f"{s:%d/%m} a {min(s + pd.Timedelta(days=6), dias[-1]):%d/%m/%Y}"           # noqa: E731
+    # abre na semana mais recente com pelo menos 3 dias consolidados (a atual pode ter só a prévia de hoje)
+    cons = sorted(pd.to_datetime(md.loc[md["tipo"].astype(str) == "consolidado", "data"].unique()))
+    cheia = next((i for i, s_ in enumerate(semanas) if sum(s_ <= d < s_ + pd.Timedelta(days=7) for d in cons) >= 3), 0)
+    if st.session_state.get("jor_sem") not in semanas:
+        st.session_state.pop("jor_sem", None)
+    with c[1]:
+        sem = st.selectbox("Semana", semanas, index=cheia, format_func=rot_sem, key="jor_sem", label_visibility="collapsed")
+    partes = ["Semana", "Matérias", "Desempenho"]
+    with c[2]:
+        parte = st.segmented_control("Parte", partes, default=partes[0], key="jor_parte", label_visibility="collapsed") or partes[0]
+    ver = lambda n: TODAS_AS_ABAS or parte == n                     # noqa: E731
+    dias_sem = [d for d in dias if sem <= d < sem + pd.Timedelta(days=7)]
+    _selo_jor(origem, md[md["data"].isin(dias_sem)]["tipo"].astype(str))
+    rivais = _rivais(MD, prog)
+    rival = rivais[0] if rivais else None
+    tvb = md[md["emissora"] == JOR.TVB].set_index("data")
+
+    if ver("Semana"):
+        secao(1, "A semana", f"{prog} · {rot_sem(sem)} · média dos minutos do programa em cada dia")
+        ws = md[md["data"].isin(dias_sem)]
+        ant = [d for d in dias if sem - pd.Timedelta(days=7) <= d < sem]
+        w_tv, a_tv = tvb.loc[tvb.index.isin(dias_sem)], tvb.loc[tvb.index.isin(ant)]
+        def _med(df, e, col, ds):
+            x = df[(df["emissora"] == e) & df["data"].isin(ds)][col]
+            return x.mean() if len(x) else np.nan
+        vant = w_tv["aud"].mean() - _med(md, rival, "aud", dias_sem) if rival else np.nan
+        melhor = w_tv["aud"].idxmax() if len(w_tv) else None
+        kpis([("Audiência média", _b1(w_tv["aud"].mean()), f"semana anterior: {_b1(a_tv['aud'].mean())}" if len(a_tv) else "–", AZUL,
+               tvb["aud"].tail(30).values),
+              ("Share médio", f"{_b1(w_tv['shr'].mean())}%", f"semana anterior: {_b1(a_tv['shr'].mean())}%" if len(a_tv) else "–", LARANJA,
+               tvb["shr"].tail(30).values),
+              (f"Vantagem sobre a {rival or '2ª'}", f"{_b1(vant)} pt", f"{rival}: {_b1(_med(md, rival, 'aud', dias_sem))} de audiência",
+               VERDE if (vant or 0) > 0 else VERMELHO),
+              ("Melhor dia", _rot_dia(melhor) if melhor is not None else "–",
+               f"{_b1(w_tv['aud'].max())} de audiência" if len(w_tv) else "", "#7b5cff")])
+        ems = [JOR.TVB] + rivais[:3] + ["NI Conteúdo", JOR.TLE]
+        for met, col, chv in (("Audiência (%)", "aud", "jor_sem_aud"), ("Share (%)", "shr", "jor_sem_shr")):
+            with cartao(f"{met} por emissora", f"{prog} · cada grupo é um dia"):
+                fig = go.Figure()
+                for e in [x for x in ems if x in set(ws["emissora"].astype(str))]:
+                    if col == "shr" and e == JOR.TLE:
+                        continue
+                    z = ws[ws["emissora"] == e].sort_values("data")
+                    fig.add_bar(x=[_rot_dia(d) for d in z["data"]], y=z[col], name=e, marker_color=_cor_emis(e, rivais),
+                                text=[_b1(v) for v in z[col]], textposition="outside", textfont=dict(size=10),
+                                hovertemplate=f"<b>{e}</b> · %{{x}}: %{{y:.1f}}<extra></extra>")
+                layout(fig, 300, legenda=True).update_layout(barmode="group", bargap=.22, bargroupgap=.06)
+                st.plotly_chart(fig, config=CFG, key=chv)
+        # destaques
+        fr = []
+        if len(w_tv) and len(a_tv):
+            dd = w_tv["aud"].mean() - a_tv["aud"].mean()
+            fr.append(f"Audiência média {'acima' if dd >= 0 else 'abaixo'} da semana anterior: <b>{_s1(dd)}</b> pt "
+                      f"({_b1(a_tv['aud'].mean())} → {_b1(w_tv['aud'].mean())}).")
+        if len(w_tv):
+            hist = tvb[tvb.index < w_tv["shr"].idxmax()]["shr"]
+            mx = w_tv["shr"].max()
+            maiores = hist[hist >= mx]
+            fr.append(f"Maior share da semana: <b>{_b1(mx)}%</b> em {_rot_dia(w_tv['shr'].idxmax())}"
+                      + (f", o maior desde {pd.Timestamp(maiores.index.max()):%d/%m/%Y}." if len(maiores) else ", o maior de todo o histórico no painel."))
+        if rival:
+            r_w, r_a = _med(md, rival, "aud", dias_sem), _med(md, rival, "aud", ant)
+            if pd.notna(r_w) and pd.notna(r_a):
+                fr.append(f"{rival}: {_b1(r_a)} → {_b1(r_w)} de audiência média ({_s1(r_w - r_a)} pt).")
+        if fr:
+            with cartao("Destaques da semana", "frases geradas pelo painel a partir dos números acima"):
+                st.markdown('<ul class="resumo">' + "".join(f"<li><span>{f_}</span></li>" for f_ in fr) + "</ul>", unsafe_allow_html=True)
+
+    if ver("Matérias"):
+        secao(2, "Matérias", "audiência de cada matéria, o que a concorrência exibia e que tipo de matéria segura o público")
+        if D.get("NOAR") is None or not len(D["NOAR"]):
+            st.info("Os arquivos enviados não trazem o que estava no ar (só a prévia tem esse formato).")
+        else:
+            dias_m = [d for d in dias_sem if ((D["NOAR"]["data"] == d) & (D["NOAR"]["programa"] == prog)).any()] or dias_sem
+            if st.session_state.get("jor_dia") not in dias_m:
+                st.session_state.pop("jor_dia", None)
+            dia = st.segmented_control("Dia", dias_m, default=dias_m[-1], format_func=_rot_dia, key="jor_dia",
+                                       label_visibility="collapsed") or dias_m[-1]
+            mt = JOR.materias(D["MIN"], D["NOAR"], D.get("QUAL"), dia, prog)
+            if mt.empty:
+                st.info("Sem matérias registradas nesse dia.")
+            else:
+                so = mt[mt["item"] == "matéria"]
+                itv = JOR.intervalos(D["MIN"], D["NOAR"], dia, prog)
+                melhor = so.loc[so["ganho"].idxmax()] if len(so) else None
+                pior = so.loc[so["ganho"].idxmin()] if len(so) else None
+                kpis([("Matérias", str(len(so)), f"{int(so['minutos'].sum())} minutos no ar", AZUL),
+                      ("Mais ganhou público", f"{_s1(melhor['ganho'])} pt" if melhor is not None else "–",
+                       html_esc(str(melhor["titulo"]).capitalize()[:70]) if melhor is not None else "", VERDE),
+                      ("Mais perdeu público", f"{_s1(pior['ganho'])} pt" if pior is not None else "–",
+                       html_esc(str(pior["titulo"]).capitalize()[:70]) if pior is not None else "", VERMELHO),
+                      ("Intervalos", f"{_s1(itv['tvb'].mean())} pt" if len(itv) else "–",
+                       f"variação média da TV Bahia em {len(itv)} intervalos" if len(itv) else "", CINZA)])
+                with cartao(f"Matérias de {_rot_dia(dia)}", f"{prog} · audiência e share médios no trecho · <b>ganho</b> = do "
+                            f"minuto anterior ao último minuto do trecho · vantagem sobre a {mt['rival'].iloc[0]}"):
+                    t = pd.DataFrame({"Horário": mt["ini"] + "–" + mt["fim"], "No ar": mt["titulo"].str.capitalize(),
+                                      "Categoria": mt["categoria"].fillna("–"), "Aud.": mt["aud"].round(1), "Shr%": mt["shr"].round(1),
+                                      "Ganho": mt["ganho"].round(1), "Vantagem": mt["vantagem"].round(1),
+                                      f"{mt['rival'].iloc[0]} exibia": mt["rival_exibia"].fillna("–").astype(str).str.capitalize()})
+                    ganho = dict(zip(range(len(t)), t["Ganho"]))
+                    t = _fmt1(t, ["Aud.", "Shr%", "Ganho", "Vantagem"])
+                    t["Ganho"] = [("+" if g_ > 0 else "") + x_ if x_ != "–" else x_ for g_, x_ in zip(ganho.values(), t["Ganho"])]
+                    cor = lambda c_, v: (f"color:{SOBE};font-weight:600" if c_ == "Ganho" and str(v).startswith("+") else   # noqa: E731
+                                         f"color:{DESCE};font-weight:600" if c_ == "Ganho" and str(v).startswith("-") else "")
+                    tabela_html(t, numericas=["Aud.", "Shr%", "Ganho", "Vantagem"], destaque=cor, indice=False)
+                if len(itv):
+                    with cartao("Intervalos", "variação do minuto anterior ao fim do intervalo e para onde foi o público"):
+                        ti = pd.DataFrame({"Intervalo": itv["ini"] + "–" + itv["fim"], "TV Bahia": itv["tvb"].round(1),
+                                           "TVs ligadas (TLE)": itv["tle"].round(1), "Quem mais ganhou": itv["destino"].fillna("–"),
+                                           "Ganho": itv["destino_ganho"].round(1)})
+                        ti = _fmt1(ti, ["TV Bahia", "TVs ligadas (TLE)", "Ganho"])
+                        tabela_html(ti, numericas=["TV Bahia", "TVs ligadas (TLE)", "Ganho"], indice=False)
+            # por categoria, num período
+            per = st.segmented_control("Período das categorias", ["Semana", "Últimos 30 dias", "Ano"], default="Últimos 30 dias",
+                                       key="jor_cat_per") or "Últimos 30 dias"
+            fim_ = dias_sem[-1] if dias_sem else dias[-1]
+            ini_ = {"Semana": sem, "Últimos 30 dias": fim_ - pd.Timedelta(days=30), "Ano": pd.Timestamp(fim_.year, 1, 1)}[per]
+            ds = tuple(d for d in dias if ini_ <= d <= fim_)
+            tt, g = _jor_categorias(chave, prog, ds, D)
+            with cartao("Que tipo de matéria segura o público", f"{prog} · {per.lower()} · share médio das matérias de cada categoria "
+                        "menos o share do programa no mesmo dia (o efeito do dia sai da conta)"):
+                if g is None or g.empty:
+                    st.markdown('<div class="vs">A qualificação de conteúdo não cobre esse período. Envie a planilha de '
+                                'qualificação em ⚙ Atualizar dados → 9 · Jornalismo.</div>', unsafe_allow_html=True)
+                else:
+                    g = g.sort_values("dif_shr")
+                    fig = go.Figure(go.Bar(x=g["dif_shr"], y=g.index, orientation="h",
+                                           marker_color=[SOBE if v >= 0 else DESCE for v in g["dif_shr"]],
+                                           text=[f"{_s1(v)} pt · {n} matérias" for v, n in zip(g["dif_shr"], g["materias"])],
+                                           textposition="outside", cliponaxis=False,
+                                           hovertemplate="<b>%{y}</b>: %{x:+.1f} pt de share vs o programa no dia<extra></extra>"))
+                    amp = max(g["dif_shr"].abs().max(), .5)
+                    layout(fig, 40 + 34 * len(g)).update_xaxes(ticksuffix=" pt", zeroline=True, zerolinecolor=EIXO, showgrid=True,
+                                                                gridcolor=GRADE, range=[min(g["dif_shr"].min(), 0) - amp * .75,
+                                                                                        max(g["dif_shr"].max(), 0) + amp * .75])
+                    st.plotly_chart(fig, config=CFG, key="jor_cat")
+                    q = tt.dropna(subset=["subcategoria"]) if "subcategoria" in tt else pd.DataFrame()
+                    if len(q):
+                        a = q.groupby("subcategoria")["dif_shr"].mean()
+                        b = q.groupby("regiao")["dif_shr"].mean() if "regiao" in q else pd.Series(dtype=float)
+                        st.markdown('<div class="vs">' + " · ".join(f"<b>{html_esc(str(k))}</b>: {_s1(v)} pt" for k, v in
+                                                                    list(a.items()) + list(b.items())) + "</div>", unsafe_allow_html=True)
+
+    if ver("Desempenho"):
+        secao(3, "Desempenho", f"{prog} · semana, mês e ano contra o período anterior, com as concorrentes")
+        ult = dias_sem[-1] if dias_sem else dias[-1]
+        def _janela(ini, fim):
+            return [d for d in dias if ini <= d <= fim]
+        mes_ini = pd.Timestamp(ult.year, ult.month, 1)
+        mes_ant_ini = mes_ini - pd.offsets.MonthBegin(1)
+        periodos = [("Semana", _janela(sem - pd.Timedelta(days=7), sem - pd.Timedelta(days=1)), dias_sem, "semana anterior"),
+                    ("Mês", _janela(mes_ant_ini, mes_ini - pd.Timedelta(days=1)), _janela(mes_ini, ult), f"{rot_mes(mes_ant_ini)}"),
+                    ("Ano", _janela(pd.Timestamp(ult.year - 1, 1, 1), pd.Timestamp(ult.year - 1, 12, 31)),
+                     _janela(pd.Timestamp(ult.year, 1, 1), ult), str(ult.year - 1))]
+        for met, col in (("Audiência", "aud"), ("Share", "shr")):
+            linhas = {}
+            for nome, ant_, atu_, rot_ant in periodos:
+                lin = {}
+                for e in [JOR.TVB] + rivais[:2]:
+                    v_a = md[(md["emissora"] == e) & md["data"].isin(ant_)][col].mean()
+                    v_n = md[(md["emissora"] == e) & md["data"].isin(atu_)][col].mean()
+                    lin[f"{e} · antes"], lin[f"{e} · agora"] = v_a, v_n
+                linhas[f"{nome} (antes: {rot_ant})"] = lin
+            tab = pd.DataFrame(linhas).T.round(1)
+            tab.index.name = met
+            with cartao(f"{met} média", "“antes” = semana anterior, mês anterior e ano anterior completo"):
+                tabela_html(_fmt1(tab, list(tab.columns)), numericas=list(tab.columns))
+        cg = st.columns(2)
+        for k, (met, col) in enumerate((("Audiência", "aud"), ("Share", "shr"))):
+            with cg[k], cartao(f"{met} mês a mês", f"{prog} · TV Bahia · média dos dias de cada mês"):
+                z = tvb.copy()
+                z["ano"], z["mes"] = z.index.year, z.index.month
+                p = z.groupby(["ano", "mes"])[col].mean().unstack(0)
+                fig = go.Figure()
+                for i_, a in enumerate(p.columns):
+                    fig.add_scatter(x=[MESES_PT_CURTO[m - 1] for m in p.index], y=p[a], name=str(a), mode="lines+markers+text",
+                                    text=[_b1(v) for v in p[a]], textposition="top center", textfont=dict(size=9),
+                                    line=dict(color=AZUL if a == p.columns.max() else "#86b6ef", width=2.6 if a == p.columns.max() else 1.8))
+                layout(fig, 280, legenda=True)
+                st.plotly_chart(fig, config=CFG, key=f"jor_mes_{col}")
+        cr = st.columns(2)
+        for k, (met, col) in enumerate((("Audiência", "aud"), ("Share", "shr"))):
+            with cr[k], cartao(f"Top 5 · {met}", f"melhores dias do {prog} no painel (só consolidado)"):
+                r = JOR.recordes(MD, prog, col)
+                t = pd.DataFrame({"Data": [f"{pd.Timestamp(d):%d/%m/%Y} ({_DIA_SEM[pd.Timestamp(d).dayofweek]})" for d in r["data"]],
+                                  "Recorde": r[col].round(1).values})
+                tabela_html(_fmt1(t, ["Recorde"]), numericas=["Recorde"], indice=False)
+    st.markdown('<div class="rodape">Minuto a minuto: TT Domicílios · Grande Salvador · Kantar IBOPE (Instar). Médias do dia = média '
+                'dos minutos do programa; o número oficial do programa pode diferir um pouco. Ganho de uma matéria = audiência no '
+                'último minuto dela menos a do minuto anterior ao início.</div>', unsafe_allow_html=True)
+
+
+MESES_PT_CURTO = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
+
+
+def pagina_minuto():
+    if JOR is None:
+        st.warning("O arquivo **jornalismo_tv.py** não está no painel: suba-o junto do streamlit_app.py.")
+        return
+    D, origem, chave = _jor_dados()
+    if not D or D.get("MIN") is None or not len(D["MIN"]):
+        _sem_dados_jor()
+        return
+    MD = _jor_media_dia(chave, D)
+    c = st.columns([2.2, 1.3, 1.6, 2.2])
+    with c[0]:
+        prog = _escolhe_programa(D, "mm_prog")
+    dias = sorted(pd.to_datetime(MD[MD["programa"] == prog]["data"].unique()), reverse=True)
+    with c[1]:
+        dia = st.selectbox("Dia", dias, format_func=lambda d: f"{_DIA_SEM[d.dayofweek]} {d:%d/%m/%Y}", key="mm_dia",
+                           label_visibility="collapsed")
+    with c[2]:
+        met = st.segmented_control("Métrica", ["Audiência", "Share"], default="Audiência", key="mm_met",
+                                   label_visibility="collapsed") or "Audiência"
+    rivais = _rivais(MD, prog)
+    m, tipo = JOR.minutos(D["MIN"], dia, prog)
+    todas = [e for e in [JOR.TVB] + rivais + [x for x in JOR.AGREGADOS if x != JOR.TLE] + [JOR.TLE] if e in set(m["emissora"].astype(str))]
+    padrao = [e for e in [JOR.TVB] + rivais[:2] + ["NI Conteúdo", JOR.TLE] if e in todas]
+    with c[3]:
+        ems = st.multiselect("Emissoras", todas, default=padrao, key="mm_ems", label_visibility="collapsed",
+                             placeholder="Emissoras")
+    comparar = st.toggle("Comparar com os 4 mesmos dias da semana anteriores (tracejado)", value=True, key="mm_ref")
+    _selo_jor(origem, [tipo])
+    col = "aud" if met == "Audiência" else "shr"
+    ref, ref_datas = JOR.referencia(D["MIN"], dia, prog) if comparar else (pd.DataFrame(), [])
+    noar = D.get("NOAR")
+    nd = noar[(noar["data"] == dia) & (noar["programa"] == prog)] if noar is not None and len(noar) else pd.DataFrame()
+    secao(1, "Trilho do dia", f"{prog} · {_DIA_SEM[dia.dayofweek]} {dia:%d/%m/%Y} · {tipo}"
+          + (f" · tracejado: média de {', '.join(f'{d:%d/%m}' for d in ref_datas)}" if len(ref_datas) else ""))
+    mm = m.assign(emissora=m["emissora"].astype(str))
+    pv = mm.pivot_table(index="minuto", columns="emissora", values=col).sort_index()
+    x = _hm_dt(pv.index)
+    with cartao(f"{met} minuto a minuto", "faixas cinza = intervalos da TV Bahia · passe o mouse para ver o que estava no ar"):
+        fig = go.Figure()
+        for e in [e for e in ems if e in pv.columns and not (col == "shr" and e == JOR.TLE)]:
+            cor = _cor_emis(e, rivais)
+            fig.add_scatter(x=x, y=pv[e], name=e, mode="lines", line=dict(color=cor, width=2.8 if e == JOR.TVB else 1.6),
+                            hovertemplate=f"<b>{e}</b> · %{{x|%H:%M}}: %{{y:.2f}}<extra></extra>")
+            if len(ref) and e in (JOR.TVB, JOR.TLE, rivais[0] if rivais else None):
+                r = ref[ref["emissora"].astype(str) == e].set_index("minuto")[col].reindex(pv.index)
+                fig.add_scatter(x=x, y=r, name=f"{e} · 4 anteriores", mode="lines", showlegend=False,
+                                line=dict(color=cor, width=1.2, dash="dash"), opacity=.75,
+                                hovertemplate=f"<b>{e}</b> (média dos 4 anteriores) · %{{x|%H:%M}}: %{{y:.2f}}<extra></extra>")
+        if len(nd):
+            for r_ in nd[(nd["emissora"] == JOR.TVB) & (nd["item"] == "intervalo")].itertuples():
+                fig.add_vrect(x0=_hm_dt([r_.ini])[0], x1=_hm_dt([r_.fim])[0] + pd.Timedelta(minutes=1), fillcolor=CINZA, opacity=.14,
+                              line_width=0, layer="below")
+        layout(fig, 380, legenda=True).update_xaxes(tickformat="%H:%M", showgrid=True, gridcolor=GRADE)
+        if col == "shr":
+            fig.update_yaxes(ticksuffix="%")
+        st.plotly_chart(fig, config=CFG, key="mm_trilho")
+    if len(nd):
+        with cartao("O que estava no ar", f"TV Bahia e {rivais[0] if rivais else 'concorrente'} · cada barra é um item da grade"):
+            fig = go.Figure()
+            cores_item = {"matéria": "#86b6ef", "escalada": AMARELO, "intervalo": CINZA_CLARO, "outro": "#b9a7e8"}
+            for e in [JOR.TVB] + ([rivais[0]] if rivais else []):
+                z = nd[nd["emissora"].astype(str) == e]
+                for item, zz in z.groupby("item"):
+                    ini = _hm_dt(zz["ini"]).values
+                    fim = (_hm_dt(zz["fim"]) + pd.Timedelta(minutes=1)).values
+                    fig.add_bar(y=[e] * len(zz), x=(fim - ini).astype("timedelta64[ms]").astype(float), base=ini, orientation="h",
+                                marker_color=cores_item.get(item, CINZA), marker_line=dict(color=CARTAO, width=1), name=item,
+                                customdata=np.column_stack([zz["titulo"].str.capitalize(), zz["ini"], zz["fim"]]),
+                                hovertemplate="<b>%{customdata[0]}</b><br>%{customdata[1]}–%{customdata[2]}<extra></extra>",
+                                showlegend=e == JOR.TVB)
+            layout(fig, 150, legenda=True).update_layout(barmode="overlay", bargap=.35)
+            fig.update_xaxes(type="date", tickformat="%H:%M", range=[x.min(), x.max() + pd.Timedelta(minutes=1)])
+            fig.update_yaxes(autorange="reversed")
+            st.plotly_chart(fig, config=CFG, key="mm_noar")
+    elif tipo == "prévia":
+        st.markdown('<div class="vs">A prévia não traz o que estava no ar: as matérias aparecem quando chegar o consolidado do dia.</div>',
+                    unsafe_allow_html=True)
+    fr = JOR.leitura_trilho(m, ref if len(ref) else None, rivais[0] if rivais else None)
+    if fr:
+        with cartao("Leitura do trilho", "frases geradas pelo painel"):
+            st.markdown('<ul class="resumo">' + "".join(f"<li><span>{_virgula(f_)}</span></li>" for f_ in fr)
+                        + "</ul>", unsafe_allow_html=True)
+    secao(2, "Acumulado da semana", "média, minuto a minuto, dos dias úteis da semana do dia escolhido (só consolidado)")
+    seg = dia - pd.Timedelta(days=dia.dayofweek)
+    w = D["MIN"][(D["MIN"]["programa"] == prog) & (D["MIN"]["data"] >= seg) & (D["MIN"]["data"] < seg + pd.Timedelta(days=5))
+                 & (D["MIN"]["tipo"] == "consolidado")]
+    if len(w):
+        w = w.assign(emissora=w["emissora"].astype(str)).groupby(["minuto", "emissora"])[col].mean().unstack().sort_index()
+        with cartao(f"{met} · média de {seg:%d/%m} a {min(seg + pd.Timedelta(days=4), dias[0]):%d/%m}",
+                    f"{w.columns.size} séries · {prog}"):
+            fig = go.Figure()
+            xw = _hm_dt(w.index)
+            for e in [e for e in ems if e in w.columns and not (col == "shr" and e == JOR.TLE)]:
+                fig.add_scatter(x=xw, y=w[e], name=e, mode="lines", line=dict(color=_cor_emis(e, rivais), width=2.6 if e == JOR.TVB else 1.5),
+                                hovertemplate=f"<b>{e}</b> · %{{x|%H:%M}}: %{{y:.2f}}<extra></extra>")
+            layout(fig, 320, legenda=True).update_xaxes(tickformat="%H:%M", showgrid=True, gridcolor=GRADE)
+            st.plotly_chart(fig, config=CFG, key="mm_semana")
+    else:
+        st.markdown('<div class="vs">Ainda não há dia consolidado nesta semana (só prévia). Escolha um dia de uma semana anterior para '
+                    'ver o acumulado.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="rodape">Prévia e consolidado não se misturam: a comparação com os dias anteriores usa só o consolidado. '
+                'NI = não identificado; TLE = total de TVs ligadas.</div>', unsafe_allow_html=True)
+
+
+def pagina_demografico():
+    if JOR is None:
+        st.warning("O arquivo **jornalismo_tv.py** não está no painel: suba-o junto do streamlit_app.py.")
+        return
+    D, origem, chave = _jor_dados()
+    P = D.get("PERF") if D else None
+    if (P is None or not len(P)) and MODO_DEMO and JOR is not None:     # demonstração: o perfil fictício continua valendo
+        D, origem = dict(D or {}, PERF=_jor_ficticio()["PERF"]), "fictício"
+        P = D["PERF"]
+    if P is None or not len(P):
+        st.info("Ainda não há perfil do público no painel. Ele virá da exportação do Instar por target (idade, gênero e classe); "
+                "assim que tivermos um exemplo desse arquivo, o envio entra em ⚙ Atualizar dados.")
+        return
+    c = st.columns([2.2, 2.4])
+    with c[0]:
+        prog = _escolhe_programa(D, "dm_prog")
+    with c[1]:
+        per = st.segmented_control("Período", ["Última semana", "Último mês", "Ano"], default="Última semana", key="dm_per",
+                                   label_visibility="collapsed") or "Última semana"
+    if origem == "fictício":
+        st.markdown('<div class="vs" style="margin:-2px 0 8px">ⓘ perfil <b>fictício</b> (demonstração). Na versão definitiva, '
+                    'vem da exportação do Instar por target.</div>', unsafe_allow_html=True)
+    dias = sorted(pd.to_datetime(P["data"].unique()))
+    ult = dias[-1]
+    if per == "Última semana":          # a última semana com pelo menos 3 dias (a atual pode ter só hoje)
+        semanas = sorted({d - pd.Timedelta(days=d.dayofweek) for d in dias}, reverse=True)
+        seg = next((s_ for s_ in semanas if sum(s_ <= d < s_ + pd.Timedelta(days=7) for d in dias) >= 3), semanas[0])
+        ds = [d for d in dias if seg <= d < seg + pd.Timedelta(days=7)]
+        ult = ds[-1]
+    else:
+        ini = {"Último mês": ult - pd.Timedelta(days=30), "Ano": pd.Timestamp(ult.year, 1, 1)}[per]
+        ds = [d for d in dias if ini <= d <= ult]
+    p = P[P["data"].isin(ds)]
+    por_dia = per == "Última semana"
+    secao(1, "Perfil do público", f"{prog} · {ds[0]:%d/%m} a {ult:%d/%m/%Y} · "
+          + ("um dia por linha" if por_dia else "os três telejornais lado a lado, média do período"))
+    def _empilhado(grupo, ordem, cores, chave_, horizontal):
+        z = p[p["grupo"] == grupo]
+        if por_dia:
+            z = z[z["programa"] == prog]
+            linhas = [(_rot_dia(d), g.set_index("segmento")["pct"]) for d, g in z.groupby("data")]
+        else:
+            linhas = [(pr, g.groupby("segmento")["pct"].mean()) for pr, g in z.groupby("programa")]
+        fig = go.Figure()
+        for s_, cor in zip(ordem, cores):
+            vals = [l[1].get(s_, np.nan) for l in linhas]
+            nomes = [l[0] for l in linhas]
+            kw = dict(x=vals, y=nomes, orientation="h") if horizontal else dict(x=nomes, y=vals)
+            fig.add_bar(name=s_, marker_color=cor, text=[f"{v:.0f}" if v >= 6 else "" for v in vals], textposition="inside",
+                        insidetextanchor="middle", textfont=dict(size=10, color="#fff"),
+                        hovertemplate=f"<b>{s_}</b> · %{{{'y' if horizontal else 'x'}}}: %{{{'x' if horizontal else 'y'}:.1f}}%<extra></extra>", **kw)
+        layout(fig, max(190, 90 + 38 * len(linhas)) if horizontal else 280, legenda=True).update_layout(barmode="stack", bargap=.25)
+        if horizontal:
+            fig.update_yaxes(autorange="reversed")
+            fig.update_xaxes(ticksuffix="%", range=[0, 100])
+        else:
+            fig.update_yaxes(ticksuffix="%", range=[0, 100])
+        st.plotly_chart(fig, config=CFG, key=chave_)
+    with cartao("Idade (%)", "parcela do público do programa em cada faixa"):
+        _empilhado("Idade", JOR.FAIXAS_IDADE, ["#e34948", "#eb6834", "#eda100", "#1baf7a", "#2a78d6", "#4b2a8a", "#a64dff"],
+                   "dm_idade", True)
+    cc = st.columns(2)
+    with cc[0], cartao("Gênero (%)"):
+        _empilhado("Gênero", ["Homens", "Mulheres"], ["#1f3a8a", "#e87ba4"], "dm_genero", False)
+    with cc[1], cartao("Classe social (%)"):
+        _empilhado("Classe", JOR.CLASSES, ["#0b2e13", "#1b5e20", "#2e7d32", "#5cc35f"], "dm_classe", False)
+    ind = P[(P["grupo"] == "Indivíduos") & (P["programa"] == prog) & P["data"].isin(ds)].sort_values("data")
+    if len(ind):
+        with cartao("Audiência em total de indivíduos (%)", f"{prog} · cada ponto é um dia"):
+            fig = go.Figure(go.Scatter(x=[_rot_dia(d) for d in ind["data"]] if por_dia else ind["data"], y=ind["pct"],
+                                       mode="lines+markers" + ("+text" if por_dia else ""), text=[_b1(v) for v in ind["pct"]],
+                                       textposition="top center", line=dict(color=TINTA, width=2),
+                                       hovertemplate="%{x}: %{y:.1f}%<extra></extra>"))
+            layout(fig, 240)
+            st.plotly_chart(fig, config=CFG, key="dm_ind")
+    secao(2, "Afinidade", f"o perfil do {prog} comparado com a média dos telejornais no mesmo período (100 = igual à média)")
+    af = JOR.afinidade(P, prog, ds)
+    if len(af):
+        with cartao("Índice de afinidade", "acima de 100: o grupo pesa mais no público deste programa do que na média dos telejornais"):
+            af = af.assign(rot=af["grupo"] + " · " + af["segmento"])
+            fig = go.Figure(go.Bar(x=af["indice"] - 100, y=af["rot"], base=100, orientation="h",
+                                   marker_color=[SOBE if v >= 100 else DESCE for v in af["indice"]],
+                                   customdata=np.column_stack([af["pct"], af["media"]]),
+                                   hovertemplate="<b>%{y}</b>: índice %{x:.0f}<br>programa %{customdata[0]:.1f}% · média "
+                                                 "%{customdata[1]:.1f}%<extra></extra>"))
+            layout(fig, 60 + 22 * len(af)).update_xaxes(showgrid=True, gridcolor=GRADE)
+            fig.add_vline(x=100, line_color=EIXO)
+            fig.update_yaxes(autorange="reversed")
+            st.plotly_chart(fig, config=CFG, key="dm_afin")
+    secao(3, "Evolução do perfil", f"{prog} · média de cada mês")
+    z = P[(P["programa"] == prog) & P["grupo"].isin(["Idade", "Gênero", "Classe"])].copy()
+    z["mes"] = pd.to_datetime(z["data"]).dt.to_period("M").dt.to_timestamp()
+    z["seg2"] = z["segmento"].replace({"18-24": "18 a 34 anos", "25-34": "18 a 34 anos"})
+    serie = (z[z["seg2"].isin(["60+", "18 a 34 anos", "AB", "Mulheres"])].groupby(["mes", "data", "seg2"])["pct"].sum()
+             .groupby(["mes", "seg2"]).mean().unstack())
+    with cartao("Grupos acompanhados", "60+, 18 a 34 anos, classe AB e mulheres · % do público do programa"):
+        fig = go.Figure()
+        cores_g = {"60+": "#a64dff", "18 a 34 anos": "#eda100", "AB": "#0b2e13" if not ESCURO else "#5cc35f", "Mulheres": "#e87ba4"}
+        for s_ in [x for x in ("60+", "18 a 34 anos", "AB", "Mulheres") if x in serie.columns]:
+            cor = cores_g[s_]
+            fig.add_scatter(x=[rot_mes(m) for m in serie.index], y=serie[s_], name=s_, mode="lines+markers", line=dict(color=cor, width=2),
+                            hovertemplate=f"<b>{s_}</b> · %{{x}}: %{{y:.1f}}%<extra></extra>")
+        layout(fig, 300, legenda=True).update_yaxes(ticksuffix="%")
+        st.plotly_chart(fig, config=CFG, key="dm_evol")
+
+
+for _k, (_nome, _func) in enumerate((("Jornalismo", pagina_jornalismo), ("Minuto a minuto", pagina_minuto),
+                                      ("Demográfico", pagina_demografico)), start=4):
+    with paginas[_k], _remonta(_nome):
+        st.session_state["_aba_atual"] = _nome
+        if _calcula(_nome):
+            _aba_segura(_nome, _func, indice=True)
+
+
 if _PH_ALERTAS is not None:                    # cartão de alertas da Visão geral, agora com todos os dados carregados
     with _PH_ALERTAS:
         _aba_segura("Alertas", _cartao_alertas)
@@ -3902,6 +4440,76 @@ def pagina_atualizar():
             except Exception as ex:
                 st.error(f"Não consegui ler a planilha: {ex}")
 
+    if JOR is not None:
+        _envio_jornalismo(N)
+
+
+@st.cache_data(show_spinner="Lendo os arquivos de jornalismo…", max_entries=3)
+def _jor_le(itens):
+    import io as _io
+    arqs = []
+    for nome, bruto in itens:
+        b = _io.BytesIO(bruto)
+        b.name = nome
+        arqs.append(b)
+    return JOR.ler_arquivos(arqs)
+
+
+def _envio_jornalismo(N):
+    env = st.session_state.get("jor_enviado")
+    with cartao("9 · Jornalismo",
+                "minuto a minuto como vem do Instar (consolidado \"JM x BAHIA NO AR - dd.mm.aaaa\" ou \"PRÉVIA JM dd.mm.aaaa\") e a "
+                "planilha de qualificação de conteúdo · vários .xlsx de uma vez ou o .zip com as pastas dos meses. O consolidado "
+                "de um dia substitui a prévia do mesmo dia."):
+        if MODO_DEMO:
+            st.markdown('<div class="vs">Na demonstração, os arquivos enviados ficam <b>só na sua sessão</b> (ninguém mais vê e '
+                        'somem ao fechar o navegador) e substituem os dados fictícios das abas Jornalismo e Minuto a minuto.</div>',
+                        unsafe_allow_html=True)
+        if env:
+            M_ = env["MIN"]
+            c_ = st.columns([4, 1])
+            c_[0].markdown(f'<div class="vs" style="margin-top:6px">Nesta sessão: {M_["data"].nunique()} dias · '
+                           f'{", ".join(sorted(set(M_["programa"].astype(str))))} · {M_["data"].min():%d/%m/%Y} a '
+                           f'{M_["data"].max():%d/%m/%Y} · {len(env["QUAL"]) if env.get("QUAL") is not None else 0} matérias qualificadas</div>',
+                           unsafe_allow_html=True)
+            if c_[1].button("Limpar", key="bt_jor_limpa", help="Apaga os arquivos enviados nesta sessão"
+                            + (" e volta aos dados fictícios" if MODO_DEMO else "")):
+                st.session_state.pop("jor_enviado", None)
+                st.session_state["jor_versao"] = st.session_state.get("jor_versao", 0) + 1
+                _recarrega("Arquivos de jornalismo removidos da sessão.")
+        ups = st.file_uploader("Arquivos de jornalismo", type=["xlsx", "zip"], accept_multiple_files=True, key=f"up_jor_{N}")
+        if not ups:
+            return
+        r = _jor_le(tuple((u.name, u.getvalue()) for u in ups))
+        M_ = r["MIN"]
+        tipos = pd.Series([t for _, t in r["lidos"]]).value_counts()
+        if not len(M_) and not len(r["QUAL"]):
+            for a in r["avisos"]:
+                st.warning(a)
+            if not r["avisos"]:
+                st.error("Não reconheci nenhum arquivo de jornalismo"
+                         + (f" ({', '.join(r['ignorados'][:5])})" if r["ignorados"] else "") + ".")
+            return
+        partes = [f"{n} {t}" for t, n in tipos.items()]
+        if len(M_):
+            partes.append(f"{M_['data'].nunique()} dias de {M_['data'].min():%d/%m/%Y} a {M_['data'].max():%d/%m/%Y}")
+        if len(r["QUAL"]):
+            partes.append(f"{len(r['QUAL'])} matérias qualificadas")
+        st.markdown("<div class='leitura'>" + " · ".join(partes) + "</div>", unsafe_allow_html=True)
+        for a in r["avisos"]:
+            st.warning(a)
+        if r["ignorados"]:
+            st.caption("Não reconhecidos (ficaram de fora): " + ", ".join(r["ignorados"][:12]) + ("…" if len(r["ignorados"]) > 12 else ""))
+        if st.button("Gravar", type="primary", key="bt_jor"):
+            if not _permissao_ok("pw_jor"):
+                st.error("Seu perfil permite apenas consulta.")
+                return
+            st.session_state["jor_enviado"] = JOR.mesclar(env or {}, r)
+            st.session_state["jor_versao"] = st.session_state.get("jor_versao", 0) + 1
+            for k_ in ("jor_sem", "jor_dia", "mm_dia", "jor_prog", "mm_prog"):
+                st.session_state.pop(k_, None)
+            _recarrega(f"Jornalismo: {M_['data'].nunique()} dias gravados nesta sessão.")
+
 # =================================================================================== relatório em PDF
 st.session_state["_graf"] = st.session_state.get("_graf_run", [])
 st.session_state["_kpis"] = st.session_state.get("_kpis_run", [])
@@ -4024,6 +4632,12 @@ with _rodape, st.expander("❓ Como usar este painel"):
 - **3 e 4 · Rodadas:** escolher qual rodada aparece ou excluir uma. **5 · Metas do BI:** as metas mensais.
 - **7 · Concorrência:** a planilha modelo (Mês, Recorte, Emissora, Rat%, Shr%), baixada no próprio cartão.
 - **8 · Futebol:** a exportação do Instar Analytics como vem (abas de Rat% e Shr%). Pode mandar só o período novo.
+- **9 · Jornalismo:** os arquivos do minuto a minuto como vêm ("JM x BAHIA NO AR - dd.mm.aaaa" ou a prévia) e a qualificação de conteúdo; pode mandar vários de uma vez ou o .zip das pastas. O painel confere a data do nome com a pasta do mês e o dia da semana.
+
+**Jornalismo, Minuto a minuto e Demográfico**
+- **Jornalismo:** a semana do telejornal por emissora, as matérias do dia (audiência, ganho ou perda, o que a concorrência exibia), que tipo de matéria segura o público e o desempenho com recordes.
+- **Minuto a minuto:** o trilho do dia com a média dos 4 mesmos dias da semana anteriores (tracejado), os intervalos marcados e o que estava no ar.
+- **Demográfico:** idade, gênero e classe do público por programa e a afinidade com a média dos telejornais.
 
 **Se algo parecer errado:** um aviso de **"Arquivos de versões diferentes"** no topo indica um arquivo desatualizado no servidor; uma aba com problema mostra o erro dentro dela. Nos dois casos, avise a Pesquisa e Inteligência.""")
 with _rodape, st.expander("🧩 Visualizações da tela inicial"):
@@ -4251,19 +4865,26 @@ for _k, _v in {"__FUNDO__": "#111a2e" if ESCURO else "#ffffff", "__BORDA__": "#2
 st.markdown(_CHAT_CSS, unsafe_allow_html=True)
 
 
+def _ler_config(nome):
+    try:
+        v = st.secrets.get(nome)
+    except Exception:                     # sem arquivo de secrets
+        v = None
+    return v or os.environ.get(nome)
+
+
 def _config_ia():
-    """Chave e modelo do Gemini: Secrets do Streamlit (demonstração) ou variáveis de ambiente (Labs). Sem chave: respostas prontas."""
-    def ler(nome):
-        try:
-            v = st.secrets.get(nome)
-        except Exception:                 # sem arquivo de secrets
-            v = None
-        return v or os.environ.get(nome)
+    """IA do PIPECO, nesta ordem: TESS (TESS_API_KEY + TESS_AGENTE_ID), Gemini (GEMINI_API_KEY) ou nenhuma (respostas prontas).
+    Secrets do Streamlit (demonstração) ou variáveis de ambiente (Labs)."""
+    tess = ia_tess.configuracao(_ler_config) if ia_tess is not None else None
+    if tess:
+        return tess["chave"], ia_tess.rotulo(tess), None, tess
+    ler = _ler_config
     return (ler("GEMINI_API_KEY"), ler("GEMINI_MODELO") or getattr(chat, "MODELO_PADRAO", "gemini-3.5-flash"),
-            ler("GEMINI_MODELO_RESERVA") or getattr(chat, "MODELO_RESERVA", "gemini-3.5-flash-lite"))
+            ler("GEMINI_MODELO_RESERVA") or getattr(chat, "MODELO_RESERVA", "gemini-3.5-flash-lite"), None)
 
 
-CHAT_CHAVE, CHAT_MODELO, CHAT_RESERVA = _config_ia()
+CHAT_CHAVE, CHAT_MODELO, CHAT_RESERVA, CHAT_TESS = _config_ia()
 CHAT_LIMITE = 30                          # perguntas à IA por sessão (controle de custo)
 
 
@@ -4312,8 +4933,13 @@ def _chat_responde(txt):
     if CHAT_CHAVE and usadas < CHAT_LIMITE:
         historico = [(m["q"], m["t"]) for m in msgs[1:-1] if m.get("modo") != "erro"]
         try:
-            resp, consultas, usado = chat.perguntar_ia(txt, _chat_fonte(), CHAT_CHAVE, CHAT_MODELO, historico,
-                                                        reserva=CHAT_RESERVA)
+            if CHAT_TESS:
+                fonte = _chat_fonte()
+                resp, consultas, usado = ia_tess.perguntar(txt, fonte, CHAT_TESS, chat.instrucoes(fonte), chat.FERRAMENTAS,
+                                                           chat.executar, historico)
+            else:
+                resp, consultas, usado = chat.perguntar_ia(txt, _chat_fonte(), CHAT_CHAVE, CHAT_MODELO, historico,
+                                                            reserva=CHAT_RESERVA)
             st.session_state["chat_usadas"] = usadas + 1
             registra("assistente.pergunta", recurso_tipo="assistente", detalhe=f"{len(consultas)} consultas · {usado}")
             try:
