@@ -10,7 +10,7 @@ Qualquer banco aceito pelo SQLAlchemy funciona (PostgreSQL, SQL Server, MySQL, O
 instalado (ex.: SQL Server: mssql+pyodbc://... com o ODBC Driver 18). As tabelas estão em TABELAS e em ESQUEMA_BANCO.md.
 """
 
-VERSAO_MODULO = "27/11/2026"           # o streamlit_app.py confere: arquivos da mesma entrega têm a mesma versão
+VERSAO_MODULO = "29/11/2026"           # o streamlit_app.py confere: arquivos da mesma entrega têm a mesma versão
 import io
 import json
 import os
@@ -60,6 +60,11 @@ TABELAS = {
                     "transmissora": "texto(30)", "metrica": "texto(12)", "emissora": "texto(40)", "valor": "número",
                     "origem": "texto(200)", "atualizado_em": "data e hora"},
         "chave": ["data", "hora_inicio", "partida", "transmissora", "metrica", "emissora"]},
+    # uso dos painéis (eventos simples; usuário como código anônimo) para a página "Uso dos painéis"
+    "painel_uso": {
+        "colunas": {"id": "texto(32)", "quando": "data e hora", "painel": "texto(10)", "usuario": "texto(16)",
+                    "evento": "texto(12)", "detalhe": "texto(200)", "atualizado_em": "data e hora"},
+        "chave": ["id"]},
     # parâmetros editados nos painéis (números oficiais, previsão do BI, metas mensais, bancos excluídos, rodada ativa)
     "painel_parametros": {
         "colunas": {"painel": "texto(10)", "chave": "texto(60)", "valor": "texto longo (JSON)", "atualizado_em": "data e hora"},
