@@ -7,7 +7,7 @@ Dois modos, com a mesma interface (streamlit_app.py):
 • Respostas prontas: `responder(...)`, sem IA. É o que roda sem chave ou se a IA falhar.
 """
 
-VERSAO_MODULO = "27/11/2026"           # o streamlit_app.py confere: arquivos da mesma entrega têm a mesma versão
+VERSAO_MODULO = "29/11/2026"           # o streamlit_app.py confere: arquivos da mesma entrega têm a mesma versão
 import html
 import re
 import unicodedata
@@ -18,7 +18,7 @@ import pandas as pd
 FAIXA, FAIXA_7 = "6h às 24h", "7h às 24h"
 MESES = "jan fev mar abr mai jun jul ago set out nov dez".split()
 
-SUGESTOES = ["Como foi o último mês?", "Jogos de futebol com maior audiência", "Concorrência no último mês", "Quais programas mais cresceram?", "Chance de bater a meta",
+SUGESTOES = ["O que mudou?", "Como foi o último mês?", "Jogos de futebol com maior audiência", "Concorrência no último mês", "Quais programas mais cresceram?", "Chance de bater a meta",
              "Maior audiência", "O que é rating e share?", "Como a projeção é feita?"]
 
 BOAS_VINDAS = ("Olá! Sou o **PIPECO**, o assistente do painel. Pergunte sobre a **audiência** e o **share** da TV Bahia, "
@@ -294,6 +294,12 @@ def responder(texto, base, rodada=None, conc=None, fut=None):
         return CONCEITOS
     if re.search(r"\b(como|metodo|metodologia)\b.*\b(projec|calcul|model|feita|funciona)", t) or "metodologia" in t:
         return PROJECAO
+    if re.search(r"\b(alertas?|o que mudou|fora do padrao|algo estranho|novidades?)\b", t):
+        lst = _alertas_txt(Fonte(base, rodada, conc=conc, fut=fut))
+        if not lst:
+            return "Nada fora do padrão nos dados mais recentes." if lst == [] else "Os alertas não estão disponíveis neste painel."
+        return f"**{len(lst)} alertas** nos dados mais recentes (os principais):\n" + "\n".join(
+            f"• **{a['tipo']}**: {a['texto']}" for a in lst[:6])
     if re.search(r"\b(futebol|jogos?|partidas?|serie a|brasileirao|selecao|copa|campeonato|classico|ba vi|bavi)\b", t):
         return r_futebol(fut, t, "Share" if met == "Share" else "Audiência")
     eh_conc = re.search(r"\b(concorr\w*|emissoras?|vantagem|vice|segunda colocada|lideranca|outras emissoras)\b", t)
@@ -776,7 +782,29 @@ _FUT_COMUM = {
 
 _REC_TXT = ("Faixa ('6h às 24h', '7h às 24h') ou nome de um programa local, que significa o HORÁRIO do programa "
             "(ex.: 'BATV' = o que cada emissora marcou no horário do BATV). Padrão: 6h às 24h.")
+def _alertas_txt(fonte):
+    try:
+        import painel_alertas as alertas
+    except ImportError:
+        return None
+    jogos = fonte.jogos("Audiência") if fonte.fut is not None and len(fonte.fut) else None
+    lst = alertas.todos(fonte.base, (fonte.rodada or {}).get("vs") if isinstance(fonte.rodada, dict) else None, fonte.conc, jogos)
+    return [{"tipo": alertas.TIPOS.get(a["tipo"], a["tipo"]), "nivel": a["nivel"],
+             "texto": re.sub(r"<[^>]+>", "", a["texto"])} for a in lst]
+
+
+def f_alertas(fonte):
+    lst = _alertas_txt(fonte)
+    if lst is None:
+        return {"erro": "alertas indisponíveis neste painel"}
+    return {"total": len(lst), "linhas": lst[:15],
+            "como_ler": "nível alto primeiro; audiência = variação vs ano anterior fora do normal; metas = chance mudou muito "
+                        "entre rodadas; concorrência = vantagem encolheu ou liderança perdida; futebol = jogo fora do esperado"}
+
+
 FERRAMENTAS = {
+    "alertas": (f_alertas, "ALERTAS: o que saiu do padrão nos dados mais recentes (audiência, metas, concorrência e futebol). "
+                "Use para 'o que mudou?', 'tem algo estranho?', 'alertas'.", {}, []),
     "futebol_jogos": (f_fut_jogos, "FUTEBOL: transmissões de jogos (uma por emissora), ordenadas pelo valor da emissora que "
                       "transmitiu, com a média do filtro. Use para 'maior audiência', 'jogos do Bahia', 'piores jogos'.", {
         **_FUT_COMUM, "ordem": {"type": "string", "enum": ["desc", "asc"]}, "limite": {"type": "integer"}}, []),
@@ -996,7 +1024,7 @@ def descreve_consulta(c):
              "projecao_faixa": "Projeção da faixa", "comparar_periodos": "Comparação de períodos",
              "concorrencia_ranking": "Concorrência · ranking", "concorrencia_serie": "Concorrência · série",
              "concorrencia_vantagem": "Concorrência · vantagem", "futebol_jogos": "Futebol · jogos",
-             "futebol_resumo": "Futebol · resumo", "futebol_concorrencia": "Futebol · concorrência nos jogos"}
+             "futebol_resumo": "Futebol · resumo", "futebol_concorrencia": "Futebol · concorrência nos jogos", "alertas": "Alertas"}
     a = c.get("args") or {}
     det = " · ".join(f"{k}: {', '.join(map(str, v)) if isinstance(v, list) else v}" for k, v in a.items() if v not in (None, "", []))
     return f"{nomes.get(c.get('ferramenta'), c.get('ferramenta'))}" + (f" ({det})" if det else "")
