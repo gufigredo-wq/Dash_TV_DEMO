@@ -6,7 +6,7 @@ selo(nome, tam)  -> HTML (SVG) redondo do time ou seleção
 nome(nome)       -> nome para exibir, com acentos ("VITORIA BA" -> "Vitória", "COREIA SUL" -> "Coreia do Sul")
 """
 
-VERSAO_MODULO = "27/11/2026"           # o streamlit_app.py confere: arquivos da mesma entrega têm a mesma versão
+VERSAO_MODULO = "29/11/2026"           # o streamlit_app.py confere: arquivos da mesma entrega têm a mesma versão
 import html
 import itertools
 import math
