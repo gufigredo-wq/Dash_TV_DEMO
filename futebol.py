@@ -11,7 +11,7 @@ o valor dela é o "Reference:" quando ela transmite (a mesma regra das medidas d
 • Formato interno (longo): uma linha por jogo × métrica × emissora (COLUNAS).
 """
 
-VERSAO_MODULO = "27/11/2026"           # o streamlit_app.py confere: arquivos da mesma entrega têm a mesma versão
+VERSAO_MODULO = "29/11/2026"           # o streamlit_app.py confere: arquivos da mesma entrega têm a mesma versão
 import io
 import re
 import unicodedata
