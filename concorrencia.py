@@ -9,7 +9,7 @@ Planilha (formato longo, uma linha por mês × recorte × emissora):  Mês | Rec
 • `gera_demo()` cria concorrentes FICTÍCIOS coerentes com a base da TV Bahia (só para a demonstração e os testes).
 """
 
-VERSAO_MODULO = "27/11/2026"           # o streamlit_app.py confere: arquivos da mesma entrega têm a mesma versão
+VERSAO_MODULO = "29/11/2026"           # o streamlit_app.py confere: arquivos da mesma entrega têm a mesma versão
 import io
 import re
 import unicodedata
